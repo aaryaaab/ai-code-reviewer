@@ -122,6 +122,7 @@ const ReviewOutput = ({ review, loading, error }) => {
                padding: '1.5rem 1rem 1rem 1rem', 
                backgroundColor: 'var(--bg-color)', 
                overflowX: 'auto',
+               whiteSpace: 'pre-wrap',
                fontSize: '14px',
                fontFamily: 'monospace'
              }}>

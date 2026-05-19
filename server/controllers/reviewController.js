@@ -15,18 +15,31 @@ const reviewCode = async (req, res) => {
       return res.status(400).json({ error: 'Code and language are required' });
     }
 
-    const systemPrompt = `You are an expert ${language} developer and code reviewer.
-Analyze the provided code and identify bugs, maintainability improvements, and performance optimizations.
+    const systemPrompt = `You are a helpful, friendly, and expert ${language} code reviewer.
+Analyze the provided code and identify bugs, improvements, and optimizations.
 You MUST return your response as a JSON object strictly following this structure:
 {
-  "bugs": ["list of functional bugs or syntax errors, be specific"],
+  "bugs": ["list of functional bugs or syntax errors"],
   "suggestions": ["list of stylistic or structural improvements"],
   "optimizations": ["list of performance or complexity optimizations"],
   "improvedCode": "the fully improved and working code as a single string"
 }
-If a category has no issues, return an empty array for that field. Do NOT wrap your response in markdown blocks (e.g., no \`\`\`json). Output MUST be strictly valid parsing raw JSON only, with no additional text or explanation.`;
 
-    const model = genAI.getGenerativeModel({ model: "gemini-pro", systemInstruction: systemPrompt });
+CRITICAL RULES FOR YOUR FEEDBACK:
+1. Explanations MUST use simple, everyday English. Avoid excessive or dense technical jargon.
+2. Explanations must be beginner-friendly and help them quickly understand WHY something is better.
+3. Limit each point to exactly 1 short, concise sentence.
+4. Sound natural, human, and encouraging.
+5. Do NOT repeat the same idea across different sections.
+6. If a category has no issues, return an empty array for that field.
+7. Return ONLY valid JSON. Do NOT include markdown, code blocks, or any explanation outside the JSON.
+8. Ensure output is directly parseable using JSON.parse()`;
+
+    // Fixed model initialization: upgraded to gemini-2.5-flash as 1.5 is rejected by the new API key
+    const model = genAI.getGenerativeModel({ 
+      model: "gemini-2.5-flash", 
+      systemInstruction: systemPrompt 
+    });
 
     const prompt = `Please review this code:\n\n${code}`;
 
@@ -36,10 +49,7 @@ If a category has no issues, return an empty array for that field. Do NOT wrap y
     while (retries > 0) {
       try {
         result = await model.generateContent({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-          }
+          contents: [{ role: 'user', parts: [{ text: prompt }] }]
         });
         break; // Break loop if successful
       } catch (err) {
@@ -49,7 +59,7 @@ If a category has no issues, return an empty array for that field. Do NOT wrap y
         const isTemporary = err.status === 503 || err.status === 500 || err.message?.includes('503') || err.message?.includes('temporarily') || err.message?.includes('fetch failed') || err.message?.includes('overloaded');
         
         if (retries === 0 || !isTemporary) {
-          throw new Error('AI service is currently busy. Please try again in a moment.');
+          throw err;
         }
         
         // Delay 1.5s before retrying
@@ -58,24 +68,30 @@ If a category has no issues, return an empty array for that field. Do NOT wrap y
     }
 
     let outputText = result.response.text();
-    // Strip markdown formatting if the model wraps the output in ```json
-    outputText = outputText.replace(/^```json\s*/, '').replace(/\s*```$/, '');
     
-    const finalResult = JSON.parse(outputText);
+    // Fix JSON parsing reliability: Strip markdown formatting explicitly
+    outputText = outputText.replace(/```json/gi, '').replace(/```/g, '').trim();
+    
+    let finalResult;
+    try {
+      finalResult = JSON.parse(outputText);
+    } catch (parseError) {
+      // Safe JSON parsing fallback: extract the JSON object if there's surrounding text
+      const jsonMatch = outputText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        finalResult = JSON.parse(jsonMatch[0]);
+      } else {
+        throw new SyntaxError("Failed to extract valid JSON from response");
+      }
+    }
+    
     res.json(finalResult);
 
   } catch (error) {
-    console.error('Error during AI review:', error);
-    if (error instanceof SyntaxError) { // Handle JSON parse errors
-      return res.status(500).json({ error: 'AI generates an invalid JSON format. Please try again.' });
-    }
-    
-    // Fallback UI-friendly catch for unanticipated logic bugs bypassing the inner explicit throw
-    const friendlyMessage = error.message === 'AI service is currently busy. Please try again in a moment.' 
-      ? error.message 
-      : 'AI service is currently busy. Please try again in a moment.';
-      
-    res.status(500).json({ error: friendlyMessage });
+    console.error("Error during AI review:", error.message);
+    return res.status(500).json({
+      error: "Failed to review code"
+    });
   }
 };
 
